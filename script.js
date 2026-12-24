@@ -1,4 +1,4 @@
-const FEED_URL = 'https://charutao-do-sul-a722b243.base44.app/functions/portalFeed';
+const db = window.portalSupabase;
 const SITE_URL = 'https://pedrodhones12.github.io/Charutao-dosul/';
 
 const SECTIONS = [
