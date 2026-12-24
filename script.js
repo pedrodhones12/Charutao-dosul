@@ -1,4 +1,5 @@
 const db = window.portalSupabase;
+const FEED_URL = 'https://charutao-do-sul-a722b243.base44.app/functions/portalFeed';
 const SITE_URL = 'https://pedrodhones12.github.io/Charutao-dosul/';
 
 const SECTIONS = [
@@ -188,14 +189,31 @@ function renderSponsors(sponsors) {
 }
 
 async function loadHome() {
-  const { data, error } = await db.from('articles').select('*')
-    .eq('status','published')
-    .or('published_at.is.null,published_at.lte.' + new Date().toISOString())
-    .order('published_at',{ascending:false});
-  if (error) throw error;
-  const posts = (data || []).map(a => ({...a, body: a.body_html || a.body_text}));
+  const [legacyResult, supabaseResult] = await Promise.allSettled([
+    fetch(FEED_URL, { cache: 'no-store' }).then(async response => {
+      if (!response.ok) throw new Error('Base44 feed HTTP ' + response.status);
+      return response.json();
+    }),
+    db.from('articles').select('*').eq('status','published')
+      .or('published_at.is.null,published_at.lte.' + new Date().toISOString())
+      .order('published_at',{ascending:false})
+  ]);
+
+  const legacyData = legacyResult.status === 'fulfilled' ? legacyResult.value : { posts: [], sponsors: [] };
+  const legacyPosts = (legacyData.posts || []).map(post => ({ ...post, source: 'base44', id: 'base44:' + post.id }));
+  const newPosts = supabaseResult.status === 'fulfilled' && !supabaseResult.value.error
+    ? (supabaseResult.value.data || []).map(post => ({ ...post, source: 'supabase', id: 'supabase:' + post.id, body: post.body_html || post.body_text }))
+    : [];
+
+  if (legacyResult.status === 'rejected' && supabaseResult.status === 'rejected') {
+    throw legacyResult.reason || supabaseResult.reason;
+  }
+  if (supabaseResult.status === 'fulfilled' && supabaseResult.value.error) {
+    console.error('Supabase news feed:', supabaseResult.value.error);
+  }
+  const posts = [...legacyPosts, ...newPosts];
   state.posts = posts;
-  renderSponsors([]);
+  renderSponsors(legacyData.sponsors || []);
   q('#edition-note').textContent = posts.length === 1 ? '1 matéria publicada' : posts.length + ' matérias publicadas';
   renderSections(posts);
   if (!posts.length) {
@@ -205,13 +223,13 @@ async function loadHome() {
     return;
   }
   const sorted = posts.slice().sort((a,b)=>new Date(b.published_at||0)-new Date(a.published_at||0));
-  const hero = sorted.find(post=>post.home_slot==='hero');
-  const aside=sorted.filter(post=>post.home_slot==='aside');
-  const heroNode=hero ? heroCard(hero) : el('article','lead-story story-card');
-  heroNode.id='hero-story'; heroNode.hidden=!hero; q('#hero-story').replaceWith(heroNode);
+  const hero = sorted.find(post=>post.home_slot==='hero') || sorted[0];
+  const heroNode=heroCard(hero); heroNode.id='hero-story'; q('#hero-story').replaceWith(heroNode);
+  const aside=sorted.filter(post=>post.id!==hero.id&&post.home_slot==='aside');
+  sorted.filter(post=>post.id!==hero.id&&post.home_slot!=='none'&&aside.indexOf(post)===-1).slice(0,Math.max(0,3-aside.length)).forEach(post=>aside.push(post));
   const side=q('#side-leads'); side.replaceChildren();
   aside.slice(0,3).forEach(post=>side.appendChild(sideCard(post)));
-  q('#lead-grid').hidden=!hero && aside.length===0;
+  q('#lead-grid').hidden=false;
   const ticker=q('#ticker-text'); ticker.replaceChildren();
   sorted.slice(0,3).forEach((post,index)=>{if(index)ticker.appendChild(document.createTextNode(' · '));const link=el('a',null,post.title);link.href=articleUrl(post);ticker.appendChild(link)});
 }
@@ -252,9 +270,22 @@ async function sharePost(post) {
 }
 
 async function loadArticle(slug) {
-  const {data:post,error}=await db.from('articles').select('*').eq('slug',slug).eq('status','published')
+  const {data:newPost,error:newError}=await db.from('articles').select('*').eq('slug',slug).eq('status','published')
     .or('published_at.is.null,published_at.lte.'+new Date().toISOString()).maybeSingle();
-  if(error||!post){showArticleMessage('Matéria não encontrada.');return;}
+  let post = !newError ? newPost : null;
+  if (post) post = { ...post, source: 'supabase', body: post.body_html || post.body_text };
+  if (!post) {
+    try {
+      const response = await fetch(FEED_URL + '?slug=' + encodeURIComponent(slug), { cache: 'no-store' });
+      if (response.ok) {
+        const legacyData = await response.json();
+        post = legacyData.post ? { ...legacyData.post, source: 'base44' } : null;
+      }
+    } catch (legacyError) {
+      console.error('Could not load legacy Base44 article:', legacyError);
+    }
+  }
+  if (!post) { showArticleMessage('Matéria não encontrada.'); return; }
   document.title = (post.seo_title || post.title) + ' | Charutão do Sul';
   const description = post.seo_description || post.excerpt;
   const meta = document.querySelector('meta[name="description"]');
@@ -280,8 +311,9 @@ async function loadArticle(slug) {
   view.appendChild(metaLine);
   if (post.cover_image) view.appendChild(photo(post.cover_image, post.title, 'article-cover', coverFocus(post)));
   const body = el('article', 'article-body');
-  if(post.body_html && window.DOMPurify){body.innerHTML=DOMPurify.sanitize(post.body_html,{USE_PROFILES:{html:true}});}
-  else (post.body_text || post.body || '').split('\n').filter(line=>line.trim()).forEach((line)=>{
+  if (post.source === 'supabase' && post.body_html && window.DOMPurify) {
+    body.innerHTML = DOMPurify.sanitize(post.body_html, { USE_PROFILES: { html: true } });
+  } else (post.body || post.body_text || '').split('\n').filter(line=>line.trim()).forEach((line)=>{
     const inline = line.trim().match(/^!\[(.*?)\]\((\S+)\)$/);
     if (inline) {
       const figure = el('figure', 'article-figure');
