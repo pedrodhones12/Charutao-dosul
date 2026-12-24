@@ -205,12 +205,13 @@ async function loadHome() {
     return;
   }
   const sorted = posts.slice().sort((a,b)=>new Date(b.published_at||0)-new Date(a.published_at||0));
-  const hero = sorted.find(post=>post.home_slot==='hero') || sorted[0];
-  const heroNode=heroCard(hero); heroNode.id='hero-story'; q('#hero-story').replaceWith(heroNode);
-  const aside=sorted.filter(post=>post.id!==hero.id&&post.home_slot==='aside');
+  const hero = sorted.find(post=>post.home_slot==='hero');
+  const aside=sorted.filter(post=>post.home_slot==='aside');
+  const heroNode=hero ? heroCard(hero) : el('article','lead-story story-card');
+  heroNode.id='hero-story'; heroNode.hidden=!hero; q('#hero-story').replaceWith(heroNode);
   const side=q('#side-leads'); side.replaceChildren();
   aside.slice(0,3).forEach(post=>side.appendChild(sideCard(post)));
-  q('#lead-grid').hidden=false;
+  q('#lead-grid').hidden=!hero && aside.length===0;
   const ticker=q('#ticker-text'); ticker.replaceChildren();
   sorted.slice(0,3).forEach((post,index)=>{if(index)ticker.appendChild(document.createTextNode(' · '));const link=el('a',null,post.title);link.href=articleUrl(post);ticker.appendChild(link)});
 }
